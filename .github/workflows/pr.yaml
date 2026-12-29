@@ -16,6 +16,10 @@ jobs:
       pull-requests: write
       packages: write
     steps:
+    - name: Check out the build context
+      uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Docker Tests
       uses: qtsone/actions/docker/tests@main
       with:
