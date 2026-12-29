@@ -1,29 +1,22 @@
 # syntax=docker/dockerfile:1
-# https://docs.docker.com/engine/reference/builder/
-
 ARG ARGOCD_VERSION="v3.4.19"
 FROM quay.io/argoproj/argocd:${ARGOCD_VERSION} AS upstream
 
-# The distribution's Git HTTPS transport and the curl command use different
-# TLS libraries. Build Git against the OpenSSL variant of libcurl, keeping
-# its default group negotiation so it works with both kinds of server.
-FROM upstream AS git-build
+# Install the published Git package and its locked HTTPS dependencies.
+# Keep the package manager and its cache out of the runtime.
+FROM upstream AS git-package
 USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        build-essential gettext libarchive-tools libcurl4-openssl-dev libexpat1-dev \
-        libpcre2-dev libssl-dev zlib1g-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-ARG GIT_VERSION=2.56.1
-ADD --unpack=true --checksum=sha256:f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f \
-    https://www.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz /build/
-WORKDIR /build/git-${GIT_VERSION}
-RUN --network=none make -j4 prefix=/usr gitexecdir=lib/git-core sysconfdir=/etc \
-        CFLAGS="$(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get CPPFLAGS)" \
-        LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" \
-        USE_LIBPCRE2=YesPlease NO_TCLTK=YesPlease NO_RUST=YesPlease \
-        INSTALL_SYMLINKS=YesPlease INSTALL_STRIP=-s TAR=bsdtar DESTDIR=/git-root install
+WORKDIR /build
+ADD --unpack=true --checksum=sha256:2faaf2ca717f18a97600f3801a168ac8d8de44f0190e529937e0b917b874f132 \
+    https://github.com/jdx/mise/releases/download/v2026.12.21/mise-v2026.12.21-linux-x64.tar.gz /build/
+COPY docker/mise.toml docker/mise.lock ./
+RUN MISE_DATA_DIR=/opt/mise MISE_TRUSTED_CONFIG_PATHS=/build ./mise/bin/mise install --locked
+# Keep Argo CD's Git policy and the operating system's trust store.
+RUN --network=none set -eu; \
+    git_dir=/opt/mise/installs/conda-git/2.56.1; \
+    chmod -R go-w "$git_dir"; \
+    ln -sf /etc/gitconfig "$git_dir/etc/gitconfig"; \
+    ln -sf /etc/ssl/certs/ca-certificates.crt "$git_dir/ssl/cacert.pem"
 
 FROM upstream
 
@@ -49,11 +42,18 @@ USER root
 RUN apt-get update \
     && apt-get remove -y git git-man \
     && apt-get install -y --no-install-recommends \
-        curl libcurl4t64 libexpat1 libpcre2-8-0 perl unzip python3 python3-pip python3-yaml \
+        curl unzip python3 python3-pip python3-yaml \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-COPY --from=git-build /git-root/usr/ /usr/
+COPY --from=git-package /opt/mise/installs/conda-git/ /opt/mise/installs/conda-git/
+RUN --network=none set -eu; \
+    for cmd in git git-shell git-receive-pack git-upload-archive git-upload-pack; do \
+        ln -s "/opt/mise/installs/conda-git/2.56.1/bin/$cmd" "/usr/bin/$cmd"; \
+    done; \
+    test "$(git config --system --get safe.bareRepository)" = explicit; \
+    test "$(git config --system --get filter.lfs.required)" = true; \
+    git lfs version
 
 RUN echo "Configure YQ" \
   && export FILE_NAME="yq" \

@@ -9,11 +9,16 @@ The repository server can list a branch using its Go client and then
 invoke Git to fetch the commit. The two clients negotiate TLS independently.
 A successful connection check alone cannot confirm that a fetch works.
 
-The image builds one Git installation from a checksum-pinned upstream
-archive. Git's HTTPS transport links to Ubuntu's OpenSSL-backed libcurl.
-It can negotiate TLS 1.3 with X25519MLKEM768 when the server requires it.
-Other servers can negotiate their usual supported groups. The image
-preserves the base system Git configuration and runs as UID 999.
+The image uses the [conda-forge Git package](https://github.com/conda-forge/git-feedstock)
+with Rust enabled and an OpenSSL-backed libcurl. The default client can
+negotiate TLS 1.3 with X25519MLKEM768 when required. Other servers can
+negotiate their usual groups.
+
+A build stage uses [mise](https://mise.jdx.dev/dev-tools/backends/conda.html)
+to install Git and the exact dependencies in [docker/mise.lock](docker/mise.lock).
+Only the installed package tree reaches the runtime. The image exposes Git
+at its standard command paths, keeps the base image's Git LFS filters,
+bare repository policy and CA bundle, and runs as UID 999.
 
 ## Build and verify
 
@@ -23,9 +28,10 @@ Use Docker Buildx with a current Dockerfile frontend.
 docker buildx build --platform linux/amd64 --load -t argocd-local -f docker/Dockerfile .
 docker run --rm --platform linux/amd64 --entrypoint /bin/sh argocd-local -ec '
   id -u
-  git --version
+  git --version --build-options
   git lfs version
   git config --system --get safe.bareRepository
+  git config --system --get filter.lfs.required
   ldd "$(git --exec-path)/git-remote-https"
 '
 ```
@@ -37,7 +43,18 @@ the expected ones. Check each required server configuration and confirm
 that an untrusted certificate is rejected. Verify a fresh manifest render
 with the intended repository server and plugin.
 
-When updating Git, verify the upstream release and update `GIT_VERSION`
-and the archive checksum together in [docker/Dockerfile](docker/Dockerfile).
-Rebuild for Git security updates and for updates to the base image and its
-runtime libraries.
+## Update Git
+
+Choose a supported Git package and update [docker/mise.toml](docker/mise.toml)
+and the two installation paths in [docker/Dockerfile](docker/Dockerfile).
+With mise installed, regenerate the Linux AMD64 lock from the repository root.
+
+```sh
+(cd docker && mise lock --platform linux-x64)
+```
+
+Check the [locked downloads](https://mise.jdx.dev/dev-tools/mise-lock.html),
+package versions and SHA-256 values before rebuilding. To update the
+build-stage mise tool, verify the release archive and update its URL and
+checksum together. Review Git, its dependencies and the base image for
+security updates independently.
